@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK & Windows EXE
 
 on:
   push:
@@ -106,17 +106,87 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose dist/DroidMultiMiner.apk
           ls -lh dist/DroidMultiMiner.apk
 
-      - name: Upload APK Artifact (Actions tab)
+      - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: DroidMultiMiner-APK
           path: dist/DroidMultiMiner.apk
 
-      - name: Publish Direct-Download APK to GitHub Releases
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile Windows x64 AES-NI Native DLL & WinMultiMiner.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force dist/win | Out-Null
+
+          $gpp = "C:\msys64\mingw64\bin\g++.exe"
+          if (-not (Test-Path $gpp)) {
+            $gpp = (Get-Command g++.exe).Source
+          }
+          Write-Host "Using MinGW-w64 C++ compiler: $gpp"
+          $env:PATH = "$(Split-Path $gpp);$env:PATH"
+
+          & $gpp -O3 -std=c++17 -maes -mpclmul -msse4.1 -mssse3 -shared `
+            windows/verus_native.cpp app/src/main/cpp/verus/verus_multi.cpp `
+            -Iapp/src/main/cpp/verus `
+            -static -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread `
+            -o dist/win/verus_native.dll
+          if ($LASTEXITCODE -ne 0) { throw "g++ verus_native.dll build failed" }
+
+          $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:winexe /platform:x64 /optimize+ `
+            /r:System.Numerics.dll /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+            /out:dist/win/WinMultiMiner.exe windows/WinMultiMiner.cs
+          if ($LASTEXITCODE -ne 0) { throw "csc WinMultiMiner.exe build failed" }
+
+          $testOut = & dist/win/WinMultiMiner.exe --selftest | Out-String
+          Write-Host $testOut
+          if ($LASTEXITCODE -ne 0 -or $testOut -notmatch "VERUS AES-NI DLL VERIFIED") {
+            throw "Windows selftest did not verify AES-NI DLL!"
+          }
+
+          Compress-Archive -Path dist/win/WinMultiMiner.exe, dist/win/verus_native.dll `
+            -DestinationPath dist/WinMultiMiner-Windows-x64.zip -Force
+          Copy-Item dist/win/verus_native.dll dist/verus_native.dll -Force
+
+      - name: Upload Windows x64 Miner Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinMultiMiner-Windows-x64
+          path: |
+            dist/WinMultiMiner-Windows-x64.zip
+            dist/verus_native.dll
+
+  publish-release:
+    needs: [build-apk, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Built Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish Android APK & Windows x64 ZIP to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          ls -lh release-assets/
           gh release delete latest-apk --yes --cleanup-tag 2>/dev/null || true
-          gh release create latest-apk dist/DroidMultiMiner.apk \
-            --title "Droid Multi-Miner APK (VerusCoin + Duino-Coin + BTC)" \
-            --notes "Tap **DroidMultiMiner.apk** below on your Android phone to download and install." || true
+          gh release create latest-apk \
+            release-assets/DroidMultiMiner.apk \
+            release-assets/WinMultiMiner-Windows-x64.zip \
+            release-assets/verus_native.dll \
+            --repo "${{ github.repository }}" \
+            --title "Multi-Miner v2.0 — Android APK & Windows x64 Desktop App" \
+            --notes "### Downloads
+          - **Android Phone:** Tap **DroidMultiMiner.apk**
+          - **Windows 10/11 PC (x64):** Download & extract **WinMultiMiner-Windows-x64.zip**, then run **WinMultiMiner.exe** (keep **verus_native.dll** in the same folder for hardware AES-NI VerusCoin speed)."

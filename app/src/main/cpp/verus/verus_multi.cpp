@@ -17,6 +17,9 @@
 #endif
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 #define AI static inline __attribute__((always_inline))
 #define KEY_LANES 552
@@ -397,11 +400,20 @@ VerusMulti *verus_multi_create(int in_flight)
 	if (!vm)
 		return NULL;
 	vm->n = in_flight;
+#ifdef _WIN32
+	vm->ctx = (Ctx *)_aligned_malloc(sizeof(Ctx) * (size_t)in_flight, 4096);
+	vm->master = (V *)_aligned_malloc(sizeof(V) * KEY_LANES, 64);
+	if (!vm->ctx || !vm->master) {
+		verus_multi_destroy(vm);
+		return NULL;
+	}
+#else
 	if (posix_memalign((void **)&vm->ctx, 4096, sizeof(Ctx) * (size_t)in_flight) ||
 		posix_memalign((void **)&vm->master, 64, sizeof(V) * KEY_LANES)) {
 		verus_multi_destroy(vm);
 		return NULL;
 	}
+#endif
 	memset(vm->ctx, 0, sizeof(Ctx) * (size_t)in_flight);
 	return vm;
 }
@@ -410,8 +422,13 @@ void verus_multi_destroy(VerusMulti *vm)
 {
 	if (!vm)
 		return;
+#ifdef _WIN32
+	if (vm->ctx) _aligned_free(vm->ctx);
+	if (vm->master) _aligned_free(vm->master);
+#else
 	free(vm->ctx);
 	free(vm->master);
+#endif
 	free(vm);
 }
 
