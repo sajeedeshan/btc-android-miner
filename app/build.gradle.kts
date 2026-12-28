@@ -18,7 +18,7 @@ android {
 
         if (useNdk) {
             ndk {
-                abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+                abiFilters += listOf("arm64-v8a")
             }
             externalNativeBuild {
                 cmake {
@@ -43,11 +43,28 @@ android {
         abortOnError = false
     }
 
+    val releaseKeyFile = file("release-key.jks")
+    signingConfigs {
+        if (releaseKeyFile.exists()) {
+            create("releaseKey") {
+                storeFile = releaseKeyFile
+                storePassword = "btcminer123"
+                keyAlias = "btcminer"
+                keyPassword = "btcminer123"
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Sign release builds with debug key by default so sideloading works out of the box
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (releaseKeyFile.exists()) {
+                signingConfigs.getByName("releaseKey")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false

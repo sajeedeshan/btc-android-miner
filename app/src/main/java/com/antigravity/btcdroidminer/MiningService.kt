@@ -15,9 +15,10 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import com.antigravity.btcdroidminer.stratum.ActiveMinerEngine
+import com.antigravity.btcdroidminer.stratum.CoinAlgo
 import com.antigravity.btcdroidminer.stratum.MinerConfig
 import com.antigravity.btcdroidminer.stratum.MinerRepository
-import com.antigravity.btcdroidminer.stratum.StratumMiner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,7 +32,7 @@ import java.util.Locale
 class MiningService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var miner: StratumMiner? = null
+    private var miner: ActiveMinerEngine? = null
     private var activeConfig: MinerConfig? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var notifJob: Job? = null
@@ -67,15 +68,18 @@ class MiningService : Service() {
             }
 
             ACTION_START -> {
+                val coinName = intent.getStringExtra(EXTRA_COIN) ?: CoinAlgo.VERUS.name
+                val coin = try { CoinAlgo.valueOf(coinName) } catch (_: Throwable) { CoinAlgo.VERUS }
                 val cfg = MinerConfig(
-                    poolUrl = intent.getStringExtra(EXTRA_POOL_URL) ?: "stratum+tcp://solo.ckpool.org:3333",
+                    coin = coin,
+                    poolUrl = intent.getStringExtra(EXTRA_POOL_URL) ?: "",
                     walletUser = intent.getStringExtra(EXTRA_WALLET) ?: "",
                     password = intent.getStringExtra(EXTRA_PASSWORD) ?: "x",
                     threads = intent.getIntExtra(EXTRA_THREADS, 4),
                     thermalGuard = intent.getBooleanExtra(EXTRA_THERMAL, true),
                     chargeOnly = intent.getBooleanExtra(EXTRA_CHARGE_ONLY, false)
                 )
-                startForegroundCompat(buildNotification("Starting BTC miner..."))
+                startForegroundCompat(buildNotification("Starting ${coin.symbol} miner..."))
                 startMiningSession(cfg)
             }
         }
@@ -90,7 +94,7 @@ class MiningService : Service() {
         acquireWakeLock()
         registerBatteryMonitor()
 
-        val instance = StratumMiner(cfg)
+        val instance = ActiveMinerEngine.create(cfg)
         miner = instance
         instance.start()
 
@@ -104,7 +108,7 @@ class MiningService : Service() {
                 val line = if (s.pausedReason != null) {
                     "Paused (${s.pausedReason}) • ${String.format(Locale.US, "%.1f°C", s.batteryTempC)}"
                 } else {
-                    "$rateStr • Shares ${s.acceptedShares}/${s.rejectedShares} • ${String.format(Locale.US, "%.1f°C", s.batteryTempC)}"
+                    "${s.coin.symbol} $rateStr • Shares ${s.acceptedShares}/${s.rejectedShares} • ${String.format(Locale.US, "%.1f°C", s.batteryTempC)}"
                 }
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIF_ID, buildNotification(line))
@@ -144,27 +148,21 @@ class MiningService : Service() {
 
     private fun unregisterBatteryMonitor() {
         if (!batteryReceiverRegistered) return
-        try {
-            unregisterReceiver(batteryReceiver)
-        } catch (_: Throwable) {
-        }
+        try { unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
         batteryReceiverRegistered = false
     }
 
     private fun acquireWakeLock() {
         releaseWakeLock()
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BtcDroidMiner::MiningWakeLock").apply {
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DroidMultiMiner::MiningWakeLock").apply {
             setReferenceCounted(false)
-            acquire(12 * 60 * 60 * 1000L) // max 12h per session safety cap
+            acquire(12 * 60 * 60 * 1000L)
         }
     }
 
     private fun releaseWakeLock() {
-        try {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        } catch (_: Throwable) {
-        }
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Throwable) {}
         wakeLock = null
     }
 
@@ -201,10 +199,10 @@ class MiningService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Bitcoin Mining Status",
+                "Mobile Crypto Mining Status",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Shows active Bitcoin hashrate and stop control"
+                description = "Shows active coin, hashrate, and instant stop control"
             }
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)
@@ -213,21 +211,19 @@ class MiningService : Service() {
 
     private fun buildNotification(content: String): Notification {
         val openIntent = PendingIntent.getActivity(
-            this,
-            0,
+            this, 0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val stopIntent = PendingIntent.getService(
-            this,
-            1,
+            this, 1,
             Intent(this, MiningService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_btc)
-            .setContentTitle("BTC Droid Miner")
+            .setContentTitle("Droid Multi-Miner")
             .setContentText(content)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -240,6 +236,7 @@ class MiningService : Service() {
         const val ACTION_START = "com.antigravity.btcdroidminer.START"
         const val ACTION_STOP = "com.antigravity.btcdroidminer.STOP"
 
+        const val EXTRA_COIN = "coin"
         const val EXTRA_POOL_URL = "pool_url"
         const val EXTRA_WALLET = "wallet"
         const val EXTRA_PASSWORD = "password"
@@ -247,7 +244,7 @@ class MiningService : Service() {
         const val EXTRA_THERMAL = "thermal"
         const val EXTRA_CHARGE_ONLY = "charge_only"
 
-        private const val CHANNEL_ID = "btc_mining_channel"
+        private const val CHANNEL_ID = "multi_mining_channel"
         private const val NOTIF_ID = 2100
         private const val MAX_TEMP_C = 44.0f
         private const val RESUME_TEMP_C = 41.0f

@@ -27,7 +27,28 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
+enum class CoinAlgo(val symbol: String, val displayName: String) {
+    VERUS("VRSC", "VerusCoin (VerusHash 2.2)"),
+    DUINO("DUCO", "Duino-Coin (DUCO-S1)"),
+    BITCOIN("BTC", "Bitcoin (SHA-256d Solo)")
+}
+
+interface ActiveMinerEngine {
+    fun start()
+    fun setPaused(paused: Boolean, reason: String?)
+    fun stop()
+
+    companion object {
+        fun create(config: MinerConfig): ActiveMinerEngine = when (config.coin) {
+            CoinAlgo.VERUS -> VerusStratumMiner(config)
+            CoinAlgo.DUINO -> DucoMiner(config)
+            CoinAlgo.BITCOIN -> StratumMiner(config)
+        }
+    }
+}
+
 data class MinerConfig(
+    val coin: CoinAlgo = CoinAlgo.VERUS,
     val poolUrl: String,
     val walletUser: String,
     val password: String = "x",
@@ -50,8 +71,10 @@ data class StratumJob(
 
 data class MinerStats(
     val running: Boolean = false,
+    val coin: CoinAlgo = CoinAlgo.VERUS,
     val pausedReason: String? = null,
-    val statusText: String = "IDLE • Ready to mine",
+    val statusText: String = "IDLE • Select a coin & tap START",
+    val walletBalanceText: String = "",
     val hashrateHps: Double = 0.0,
     val totalHashes: Long = 0L,
     val poolDiff: Double = 0.0,
@@ -87,7 +110,7 @@ object MinerRepository {
  * Multi-threaded Stratum v1 Bitcoin SHA-256d miner engine.
  * Connects ONLY to the user's configured pool and submits shares ONLY for the user's BTC address.
  */
-class StratumMiner(private val config: MinerConfig) {
+class StratumMiner(private val config: MinerConfig) : ActiveMinerEngine {
 
     private data class ShareSubmission(
         val jobId: String,
@@ -115,7 +138,7 @@ class StratumMiner(private val config: MinerConfig) {
     private var controlThread: Thread? = null
     private var statsThread: Thread? = null
 
-    fun start() {
+    override fun start() {
         if (controlThread != null) return
         stopFlag.set(false)
         totalHashes.set(0L)
@@ -124,6 +147,8 @@ class StratumMiner(private val config: MinerConfig) {
         MinerRepository.updateStats {
             it.copy(
                 running = true,
+                coin = CoinAlgo.BITCOIN,
+                walletBalanceText = "",
                 pausedReason = null,
                 statusText = "CONNECTING...",
                 hashrateHps = 0.0,
@@ -154,7 +179,7 @@ class StratumMiner(private val config: MinerConfig) {
         }
     }
 
-    fun setPaused(paused: Boolean, reason: String?) {
+    override fun setPaused(paused: Boolean, reason: String?) {
         val prev = pausedFlag.getAndSet(paused)
         if (prev != paused) {
             if (paused) {
@@ -171,7 +196,7 @@ class StratumMiner(private val config: MinerConfig) {
         }
     }
 
-    fun stop() {
+    override fun stop() {
         stopFlag.set(true)
         jobGeneration.incrementAndGet()
         try {

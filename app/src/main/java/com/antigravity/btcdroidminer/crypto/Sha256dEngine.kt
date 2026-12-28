@@ -13,7 +13,11 @@ object NativeSha256d {
         false
     }
 
+    val isVerusSupported: Boolean
+        get() = isAvailable && try { hasVerusHwSupport() } catch (_: Throwable) { false }
+
     external fun engineInfo(): String
+    external fun hasVerusHwSupport(): Boolean
 
     external fun scanBatch(
         midstate: IntArray,
@@ -25,6 +29,32 @@ object NativeSha256d {
         targetWords: IntArray,
         outHits: LongArray
     ): Double
+
+    external fun verusPrepareJob(
+        header140: ByteArray,
+        solution1344: ByteArray,
+        outHalf64: ByteArray,
+        outKey8832: ByteArray,
+        outNonceSpace15: ByteArray
+    ): Int
+
+    external fun verusScanBatch(
+        half64: ByteArray,
+        key8832: ByteArray,
+        nonceSpace15: ByteArray,
+        solVersion: Int,
+        startNonce: Int,
+        count: Int,
+        targetWordsLe: IntArray,
+        outHits: LongArray
+    ): Double
+
+    external fun ducoSolveBatch(
+        lastHashAscii40: ByteArray,
+        expectedSha1Bytes20: ByteArray,
+        startNonce: Int,
+        endNonceInclusive: Int
+    ): Int
 }
 
 /**
